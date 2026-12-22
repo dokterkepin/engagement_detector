@@ -1,0 +1,439 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{Adaptive Attention-Driven Interaction for Museum Tour-Guide Robots: System Design and Study Protocol}
+
+\author{\IEEEauthorblockN{Author Name}
+\IEEEauthorblockA{\textit{Dept. of Computer Science and Information Engineering} \\
+\textit{National Taiwan Normal University}\\
+Taipei, Taiwan \\
+email@address}
+}
+
+\maketitle
+
+\begin{abstract}
+Museum visitors who listen to long, fixed exhibit explanations often grow tired, lose
+interest and walk away before the explanation ends, a phenomenon known as
+\emph{museum fatigue}. We propose an adaptive tour-guide robot that watches its
+listener while it speaks and shortens its script when attention drops. A
+camera-based perception module estimates attention from head pose, iris gaze and
+facial expression, using MediaPipe Face Mesh and a CNN trained on FER-2013, and
+reduces them to a rolling engagement score. When the score stays below a
+threshold, the robot sends the part of the script it has not yet spoken to a large
+language model (LLM), which condenses it into one short concluding sentence, so the
+explanation ends early but naturally. This paper describes the system and a
+mixed-design user study that compares the adaptive guide with a fixed-script guide
+in 60 participants with and without an arts background. The study measures early
+abandonment, the number of exhibits visited, and the time visitors spend at an
+exhibit after the robot stops speaking, and it adds semi-structured interviews.
+We state two hypotheses: adaptive guidance reduces perceived lengthiness (H1),
+and the shortened guidance still conveys each exhibit's key points (H2).
+\end{abstract}
+
+\begin{IEEEkeywords}
+human-robot interaction, engagement detection, museum guide robot, museum fatigue, large language models, adaptive systems
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+Museums have used robots as tour guides since the late 1990s~\cite{burgard1999,thrun1999}.
+Most of these robots, like most audio guides, deliver a fixed script for each exhibit. A
+fixed script ignores the state of the person listening to it. Visitors stand, walk
+and take in a great deal of information, and their attention declines over a
+visit~\cite{robinson1928,bitgood2009}. A listener who has stopped paying
+attention either waits through the rest of the explanation or leaves in the middle of
+it. Either way, the visitor spends less time and attention on the exhibits
+themselves.
+
+A human guide handles this without effort: they notice a listener looking away or
+fidgeting and wrap up. We aim to give a robot the same ability. Our system combines
+two parts:
+\begin{enumerate}
+  \item \textbf{Dynamic attention sensing.} A camera on the robot tracks the
+  listener's head pose, gaze direction and facial expression and turns them into an
+  engagement score in real time.
+  \item \textbf{Real-time LLM script reduction.} When the score falls below a
+  threshold, the robot sends the part of the script it has not yet spoken to an LLM,
+  which condenses it into a short, natural conclusion that keeps the core message.
+\end{enumerate}
+
+The perception module builds on an open-source engagement detector first written for
+e-learning~\cite{ellen_repo}, which labels a student as engaged when they look at the
+screen with a neutral or positive expression. We adapt it to a person standing in front
+of a robot and an exhibit.
+
+The contributions of this paper are (i) the design of an adaptive tour-guide pipeline
+that links an engagement score to LLM-based script shortening, and (ii) a study
+protocol, with constructs, metrics, hypotheses, participants, procedure and roles, for
+evaluating it against a fixed-script baseline.
+
+%=====================================================================
+\section{Related Work}
+%=====================================================================
+\subsection{Museum Guide Robots}
+RHINO~\cite{burgard1999} and MINERVA~\cite{thrun1999} showed that autonomous robots can
+lead tours in public museums. Later work studied the robot's social behavior. Kuno
+\textit{et al.}~\cite{kuno2007} timed a guide robot's head turns to the sequence of a
+human guide's explanation, and visitors responded with more head movement of their own.
+These systems adapt the robot's nonverbal behavior, but the content of the explanation
+stays fixed.
+
+\subsection{Engagement Recognition}
+In human-robot interaction, engagement is the process by which participants start,
+keep up and end their connection with each other~\cite{sidner2004}. Rich
+\textit{et al.}~\cite{rich2010} recognized engagement from directed gaze, mutual
+facial gaze and turn-taking. In education, Whitehill \textit{et al.}~\cite{whitehill2014}
+showed that facial expressions predict student engagement. Our detector combines gaze
+direction and facial expression in the same spirit.
+
+\subsection{Museum Fatigue}
+Robinson~\cite{robinson1928} first described how visitors' interest declines over a
+museum visit. Bitgood~\cite{bitgood2009} reviewed the evidence and explained the
+decline through physical tiredness, satiation, and information overload that
+competes for limited attention. Shortening explanations for listeners who are already
+tired is one direct response to the information-overload explanation.
+
+%=====================================================================
+\section{System Design}
+%=====================================================================
+Fig.~\ref{fig:pipeline} shows the pipeline. The robot plays a pre-written full
+script for each exhibit with text-to-speech. In parallel, the perception module
+updates an engagement score every camera frame. A controller compares the score with a
+threshold and, when needed, calls the LLM to replace the rest of the script.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=6mm and 5mm,
+  box/.style={draw, rounded corners, align=center, font=\scriptsize,
+              minimum width=2.25cm, minimum height=8mm, fill=gray!8},
+  arr/.style={-{Stealth[length=1.6mm]}, thick},
+  lab/.style={font=\scriptsize\itshape, fill=white, inner sep=1pt}]
+  \node[box] (cam) {Robot camera\\(RGB frames)};
+  \node[box, right=of cam] (mesh) {Face Mesh\\head pose + iris gaze};
+  \node[box, right=of mesh] (fer) {FER-2013 CNN\\facial expression};
+  \node[box, below=of fer] (score) {Rolling\\engagement score $s$};
+  \node[box, below=of mesh] (ctrl) {Controller\\$s<\theta$ for $T$ s?};
+  \node[box, below=of cam] (script) {Full script\\(sentence queue)};
+  \node[box, below=of ctrl] (llm) {LLM condenses\\unspoken sentences};
+  \node[box, below=of script] (tts) {Text-to-speech\\(robot speaks)};
+  \draw[arr] (cam) -- (mesh);
+  \draw[arr] (mesh) -- (fer);
+  \draw[arr] (mesh.south east) -- (score.north west);
+  \draw[arr] (fer) -- (score);
+  \draw[arr] (score) -- (ctrl);
+  \draw[arr] (script) -- (ctrl);
+  \draw[arr] (ctrl) -- node[lab, right]{yes} (llm);
+  \draw[arr] (llm) -- (tts);
+  \draw[arr] (ctrl.south west) -- node[lab, pos=0.45]{no} (tts.north east);
+\end{tikzpicture}
+\caption{The adaptive guide pipeline. The perception module (top) computes an
+engagement score. When the score stays below threshold $\theta$, the controller sends
+the unspoken script to the LLM and the robot speaks the condensed ending instead.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Attention Sensing}
+The perception module is implemented in Python with OpenCV, MediaPipe and
+TensorFlow. It runs on a single camera at 1280$\times$720 pixels.
+
+\textit{Head pose and gaze.} MediaPipe Face Mesh~\cite{kartynnik2019} with iris
+refinement gives 478 facial landmarks per frame. From these the module computes four
+normalized features: head yaw (the nose's horizontal position between the cheeks),
+head pitch (the nose's vertical position between forehead and chin), and the
+horizontal and vertical position of each iris within its eye opening, averaged over
+both eyes. It also computes eye openness, the ratio of eye height to eye width.
+
+\textit{Calibration.} Because the camera's position relative to the listener varies,
+the module does not use fixed angles. For the first 40 frames (about 2~s) the listener
+looks at the attention target, and the median of each feature becomes the baseline. In
+later frames, a head yaw deviation above 0.15 or pitch deviation above 0.12 is labeled
+\emph{head turned}. A horizontal gaze deviation above 0.15 or vertical deviation above
+0.35 is labeled \emph{eyes away}. Eyes whose openness falls below half the baseline for
+more than 8 consecutive frames are labeled \emph{eyes closed}. Shorter closures count as blinks
+and keep the previous state.
+
+\textit{Facial expression.} The face's bounding box is cropped, converted to grayscale,
+resized to 48$\times$48 pixels and classified by a four-layer CNN trained on
+FER-2013~\cite{goodfellow2013} into seven classes: angry, disgust, fear, happy, neutral,
+sad and surprised.
+
+\textit{Engagement score.} A frame counts as engaged when the listener is attending
+\emph{and} the expression is happy, neutral or surprised. The engagement score $s$ is
+the share of engaged frames in a rolling window of the last $N$ frames (by default
+$N=60$, about 2~s):
+\begin{equation}
+s_t = \frac{1}{N}\sum_{i=t-N+1}^{t} e_i, \quad
+e_i = \mathbf{1}[\text{attending}_i \wedge \text{expr}_i \in E^{+}].
+\end{equation}
+
+\textit{Adapting to the museum.} The original detector treats looking at a screen as
+attention. In front of an exhibit, a listener who looks at the exhibit rather than the
+robot is still attending. We therefore calibrate two baselines, one facing the robot
+and one facing the exhibit, and count a frame as attending when it matches either.
+Body motion, such as turning the torso away or stepping back, is planned as an
+additional cue using MediaPipe Pose but is not part of the current prototype.
+
+\subsection{LLM Script Reduction}
+Each exhibit's full script is stored as a queue of sentences. The controller triggers
+reduction when $s_t < \theta$ continuously for $T$ seconds. Requiring a sustained drop
+prevents a single glance away from cutting the explanation short. $\theta$ and $T$ are
+set in a pilot study (Section~\ref{sec:pilot}). On a trigger, the robot finishes the
+sentence it is speaking, and the unspoken sentences are sent to the LLM with an
+instruction such as:
+\begin{quote}\small
+\textit{The listener has lost patience. Keep the core knowledge of the text below and
+condense it into one natural concluding sentence that follows on from what has already
+been said.}
+\end{quote}
+The robot then speaks the returned sentence and ends the explanation. Reduction happens
+at most once per exhibit. To keep the pause short, the condensed ending can be
+generated in the background while the current sentence is still being spoken.
+
+%=====================================================================
+\section{Research Constructs and Hypotheses}
+%=====================================================================
+The study is built around two constructs:
+\begin{itemize}
+  \item \textbf{Museum fatigue:} the cognitive load and tiredness a visitor feels after
+  taking in a large amount of information~\cite{bitgood2009}.
+  \item \textbf{Interaction adaptability:} the robot's ability to adjust its behavior in
+  real time to the listener's current state (perceptual intelligence).
+\end{itemize}
+
+From these constructs we derive two hypotheses:
+\begin{itemize}
+  \item[\textbf{H1:}] Adaptive guidance reduces the visitor's sense that the
+  explanation is too long.
+  \item[\textbf{H2:}] The shortened explanation still lets visitors grasp the key
+  points of the exhibit.
+\end{itemize}
+
+%=====================================================================
+\section{Study Design}
+%=====================================================================
+\subsection{Design and Variables}
+We use a 2$\times$2 mixed design. \emph{Guide mode} (adaptive vs.\ fixed script) varies
+within subjects. \emph{Background} (Group~A: no arts background; Group~B: arts background)
+varies between subjects. Each participant takes two short tours, one in each mode,
+through two different exhibit sets (Set~1 and Set~2). The order of modes and the pairing
+of modes with sets are counterbalanced, which gives four orders that are balanced
+within each group. In the fixed-script mode the robot runs the same perception module
+and logs the score, but it never shortens the script.
+
+\subsection{Quantitative Metrics}
+Table~\ref{tab:metrics} lists the measures. The three behavioral metrics come from the
+original study plan. We add two short questionnaire measures so that H1 and H2 can be
+tested directly.
+
+\begin{table}[t]
+\caption{Measures, their source and the hypothesis or construct they address}
+\label{tab:metrics}
+\centering
+\footnotesize
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}p{3.7cm}>{\raggedright\arraybackslash}p{1.4cm}}
+\toprule
+\textbf{Measure} & \textbf{Definition} & \textbf{Addresses} \\
+\midrule
+Early abandonment rate & Share of exhibits where the visitor turns and leaves while the robot is still speaking & Fatigue, H1 \\
+Exhibits visited & Number of exhibits with a completed explanation within the fixed tour time & Fatigue \\
+Post-narration dwell time & Seconds the visitor keeps looking at the exhibit after the robot stops speaking & Fatigue, adaptability \\
+\midrule
+Perceived lengthiness & 7-point Likert item: ``The explanations felt too long'' & H1 \\
+Key-point recall & Short quiz of one or two key facts per exhibit, scored 0--1 per exhibit & H2 \\
+\midrule
+System log & Engagement score, triggers and time of each reduction & Adaptability \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We expect the adaptive mode to lower the early abandonment rate and the perceived
+lengthiness, to raise the number of exhibits visited and the dwell time, and to keep
+key-point recall at least as high as in the fixed mode.
+
+\subsection{Qualitative Measures}
+After both tours, a semi-structured interview asks three questions:
+\begin{enumerate}
+  \item When the robot noticed you were not paying attention and shortened its
+  explanation, did the key point it added at the end help you understand the exhibit's
+  core value? Did it sound natural?
+  \item A museum visit usually means standing for a long time and taking in a lot of
+  information. Did the robot's choice to keep things short reduce your tiredness or
+  information overload?
+  \item Did the moments when the robot judged that you wanted to leave or were
+  distracted match how you really felt? Was there a time when you were looking closely
+  at a detail of the exhibit but the system judged you as inattentive and ended early?
+\end{enumerate}
+Question~3 directly probes false positives of the perception module.
+
+%=====================================================================
+\section{Participants}
+%=====================================================================
+We will recruit 60 participants, 30 in each group, through university mailing lists
+and posters.
+\begin{itemize}
+  \item \textbf{Group A (n = 30):} aged 18 or over; no professional or academic
+  background in the exhibit's subject; has not seen the exhibits or scripts before.
+  \item \textbf{Group B (n = 30):} aged 18 or over; a professional background in, or
+  substantial knowledge of, art; has not seen the exhibits or scripts before.
+\end{itemize}
+Participants who have taken part in the pilot study are excluded. All participants give
+written informed consent, including consent to video recording, and can withdraw at
+any time. Video is stored on an offline encrypted drive and deleted after analysis.
+The study will be submitted to the university's research ethics committee before
+recruitment.
+
+%=====================================================================
+\section{Setting and Apparatus}
+%=====================================================================
+\textit{Where.} The study takes place in a quiet room set up as a small gallery, or in
+a partner museum outside opening hours. Eight exhibits (printed artworks with labels)
+are arranged along a route, split into two sets of four that are matched in topic
+difficulty and script length (about 90~s of speech each).
+
+\textit{What.} A mobile robot with a front camera at about chest height, a speaker and
+a laptop that runs the perception module, the controller, the TTS engine and the LLM
+calls. A second camera mounted on the wall records the whole room for later coding of
+abandonment and dwell time. A tablet presents the questionnaires.
+
+%=====================================================================
+\section{Procedure}
+\label{sec:procedure}
+%=====================================================================
+\subsection{Pilot Study}
+\label{sec:pilot}
+Five pilot participants complete the full procedure. We use their logs and feedback to
+set the threshold $\theta$ and duration $T$, to check that matched exhibit sets take
+similar time, and to refine the questionnaire wording.
+
+\subsection{Session Flow}
+Each session lasts about 50 minutes:
+\begin{enumerate}
+  \item \textbf{Welcome and consent (5 min).} The facilitator explains the study as
+  ``testing a robot guide'', without saying that the robot can shorten its
+  explanations, and collects consent and demographics.
+  \item \textbf{Calibration (1 min).} The participant stands at the first exhibit and
+  looks at the robot, then at the exhibit, for about 2~s each.
+  \item \textbf{Tour 1 (15 min).} The robot guides the participant through one exhibit
+  set in its assigned mode. The participant may move on or leave an exhibit whenever
+  they wish. The tour ends after 15 minutes or once all four exhibits are finished.
+  \item \textbf{Questionnaire 1 (5 min).} Perceived lengthiness and the key-point recall
+  quiz for that set.
+  \item \textbf{Short break (3 min).}
+  \item \textbf{Tour 2 and Questionnaire 2 (20 min).} The same steps with the other
+  set and the other mode.
+  \item \textbf{Interview and debrief (10 min).} The three interview questions, audio
+  recorded. The facilitator then reveals the adaptive feature and answers questions.
+\end{enumerate}
+
+\subsection{Roles: Who Does What}
+\begin{itemize}
+  \item \textbf{Facilitator:} greets the participant, obtains consent, runs calibration,
+  hands over questionnaires, and conducts the interview and debrief.
+  \item \textbf{Robot operator:} starts and stops the robot software for each tour,
+  monitors the system log from outside the participant's view, and stops the robot if a
+  safety or technical problem occurs. The operator does not control the robot's
+  speech, which is fully autonomous.
+  \item \textbf{Observer and coder:} watches the room camera, notes abandonment events
+  and dwell times live, and later codes them again from the video. A second coder codes
+  20\% of sessions independently to check inter-rater agreement.
+  \item \textbf{Robot:} delivers the scripts, runs perception and, in the adaptive
+  mode, shortens explanations when triggered.
+\end{itemize}
+
+\subsection{What Happens at Each Exhibit}
+The robot stops beside the exhibit and starts the full script. In the fixed-script
+mode it always speaks to the end. In the adaptive mode, if the engagement score stays
+below $\theta$ for $T$ seconds, the robot finishes its current sentence, speaks the
+LLM-condensed ending, and says it will move on to the next exhibit. In both modes, if
+the participant walks away during the explanation, the robot stops and the observer
+records an abandonment. After the explanation ends, the observer times how long the
+participant keeps looking at the exhibit before moving on.
+
+%=====================================================================
+\section{Planned Analysis}
+%=====================================================================
+\textit{Quantitative.} Perceived lengthiness, key-point recall, exhibits visited and
+dwell time are analyzed with 2$\times$2 mixed ANOVAs (guide mode $\times$ background),
+or aligned-rank-transform ANOVAs when assumptions are violated. Abandonment, a binary
+outcome per exhibit, is analyzed with a mixed-effects logistic regression with
+participant as a random effect. Because H2 predicts \emph{no loss} of recall, we test
+it for equivalence with two one-sided tests (TOST) and a margin fixed before data
+collection, rather than reading a non-significant difference as support. Inter-rater
+agreement on coded behavior is reported with Cohen's $\kappa$ for abandonment and the
+intraclass correlation for dwell time.
+
+\textit{Qualitative.} Interview transcripts are analyzed with reflexive thematic
+analysis~\cite{braun2006}. Two researchers code the transcripts, compare codes and
+group them into themes on summary quality, fatigue relief and detection accuracy. For
+Question~3 we also count reported misjudgments and match them with the system log
+to estimate the rate of false triggers.
+
+\textit{Sample size.} With 30 participants per group, a within-subject comparison has
+about 80\% power to detect a medium effect ($d \approx 0.53$) at $\alpha = .05$, two-sided.
+
+%=====================================================================
+\section{Discussion and Limitations}
+%=====================================================================
+\textit{Perception errors.} Looking away is not always inattention. A visitor may study
+a detail of the artwork, read a label or look at a companion. The two-target calibration
+and the sustained-drop rule reduce these errors but cannot remove them, and interview
+Question~3 is designed to find them. The FER-2013 classifier was trained on frontal,
+low-resolution faces and may be less accurate for side views and some demographic
+groups, which may bias the score.
+
+\textit{LLM output.} The condensed ending may contain errors that are not in the
+original script. Before the study, we will review the endings that the LLM produces
+for all sentence positions in each script and reject the prompt if any ending adds
+facts that are not in the script.
+
+\textit{Setting.} A mock gallery with single visitors is quieter than a real museum,
+where visitors arrive in groups and crowds block the camera. Results may not transfer
+directly to that setting.
+
+\textit{Novelty.} A robot guide is novel, which may raise attention in both
+modes and make the difference between them smaller than in long-term use.
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+We have presented an adaptive museum tour-guide robot that estimates a listener's
+attention from gaze, head pose and facial expression and uses an LLM to end its
+explanation early and naturally when attention drops. We have also described a mixed
+study design with 60 participants, behavioral and questionnaire measures, and
+interviews to test whether this adaptation reduces perceived lengthiness (H1) while
+keeping the key points of each exhibit (H2). Future work will add body-orientation
+cues and evaluate the system with groups of visitors in a real museum.
+
+%=====================================================================
+\begin{thebibliography}{00}
+\bibitem{burgard1999} W. Burgard \textit{et al.}, ``Experiences with an interactive museum tour-guide robot,'' \textit{Artificial Intelligence}, vol. 114, no. 1--2, pp. 3--55, 1999.
+\bibitem{thrun1999} S. Thrun \textit{et al.}, ``MINERVA: A second-generation museum tour-guide robot,'' in \textit{Proc. IEEE Int. Conf. Robotics and Automation (ICRA)}, 1999, pp. 1999--2005.
+\bibitem{robinson1928} E. S. Robinson, \textit{The Behavior of the Museum Visitor}. Washington, DC, USA: American Association of Museums, 1928.
+\bibitem{bitgood2009} S. Bitgood, ``Museum fatigue: A critical review,'' \textit{Visitor Studies}, vol. 12, no. 2, pp. 93--111, 2009.
+\bibitem{ellen_repo} L. Ellen, ``Student engagement detection system in e-learning environment using OpenCV and CNN,'' GitHub repository. [Online]. Available: https://github.com/liviaellen/engagementdetector
+\bibitem{kuno2007} Y. Kuno \textit{et al.}, ``Museum guide robot based on sociological interaction analysis,'' in \textit{Proc. SIGCHI Conf. Human Factors in Computing Systems (CHI)}, 2007, pp. 1191--1194.
+\bibitem{sidner2004} C. L. Sidner, C. D. Kidd, C. Lee, and N. Lesh, ``Where to look: A study of human-robot engagement,'' in \textit{Proc. Int. Conf. Intelligent User Interfaces (IUI)}, 2004, pp. 78--84.
+\bibitem{rich2010} C. Rich, B. Ponsler, A. Holroyd, and C. L. Sidner, ``Recognizing engagement in human-robot interaction,'' in \textit{Proc. ACM/IEEE Int. Conf. Human-Robot Interaction (HRI)}, 2010, pp. 375--382.
+\bibitem{whitehill2014} J. Whitehill, Z. Serpell, Y.-C. Lin, A. Foster, and J. R. Movellan, ``The faces of engagement: Automatic recognition of student engagement from facial expressions,'' \textit{IEEE Trans. Affective Computing}, vol. 5, no. 1, pp. 86--98, 2014.
+\bibitem{kartynnik2019} Y. Kartynnik, A. Ablavatski, I. Grishchenko, and M. Grundmann, ``Real-time facial surface geometry from monocular video on mobile GPUs,'' arXiv:1907.06724, 2019.
+\bibitem{goodfellow2013} I. J. Goodfellow \textit{et al.}, ``Challenges in representation learning: A report on three machine learning contests,'' in \textit{Proc. Int. Conf. Neural Information Processing (ICONIP)}, 2013, pp. 117--124.
+\bibitem{braun2006} V. Braun and V. Clarke, ``Using thematic analysis in psychology,'' \textit{Qualitative Research in Psychology}, vol. 3, no. 2, pp. 77--101, 2006.
+\end{thebibliography}
+
+\end{document}
