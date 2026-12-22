@@ -1,0 +1,267 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+% Load hyperref ONCE (pick either colored links or hidelinks)
+\usepackage[colorlinks=true,linkcolor=blue,urlcolor=blue]{hyperref}
+
+% CJK support for XeLaTeX / LuaLaTeX
+\usepackage{xeCJK}
+% Common CJK font options depending on your TeX/OS setup:
+% Overleaf / Noto CJK:
+\setCJKmainfont{Noto Sans CJK TC}
+% Alternative on some systems:
+% \setCJKmainfont{Noto Serif CJK TC}
+% \setCJKmainfont{AR PL UMing TW}
+\begin{document}
+
+\title{Engagement Detection for a Museum Guide Robot That Shortens Its Narration Based on Visitor Attention}
+
+\author{\IEEEauthorblockN{Kevin 常凱文}
+\IEEEauthorblockA{\textit{Dept. of Electrical Engineering} \\
+\textit{National Taiwan Normal University}\\
+Taipei, Taiwan \\
+Student ID: 61575082H \\
+jiaokevinzhang@gmail.com}
+}
+
+\maketitle
+
+\begin{abstract}
+Most of the museum guiders don't really know if the people who get guided are really interested or not, its not a guider problem because he just does what is his job, also not the problem of visitor because even though they read the information before come, they don't exactly ensure if they like it or no eventually. our group designed a robot that can adapt with people's understanding from their feelings or even deep in to their hearts. this paper will describe the part that I built, the engagement detection module. It uses MediaPipe for each visitor. When the visitor's encountered museum fatique (predicted from their gaze or pupil), the script was sent to Llama 3.2 3B, which
+runs locally, and the robot ended with the key points. the module also has a facial-expression classifier (a CNN trained on FER-2013) that combines with attention into a engagement score; it uses as a matrix for the engagement prediction, support the robot to making a judge whether the the visitor actually happy or not with what the robot explained or with the ntnu museum.
+\end{abstract}
+
+\begin{IEEEkeywords}
+NTNU museum guide robot, human--robot interaction, engagement detection, gaze detection, museum fatigue, large language model
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+Museums are really interested place where the peoples can learn arts, observe, give a calm, cozy feeling and study history and science. recently in everywhere was replaced by robot, like coffee machine, waiters, and we also want to replace tour guide with robot instead of human because robots can reduce staffing needs and give every visitor the same introduction.
+
+However, most ecisting guide robots follow a fixed script and talk from start to end, they are not dynamic yet, robots cannot understand human feeling, so we trying to make robot that can understand it as close as possible. just the same like human guides, understanding people by seeing gesture, eyes, body language, when listener lose interest, they shorten the talk or end early. so far we don't have this kind of robot yet in our NTNU museum. so try to make this one happend then.
+
+To address this problem, our group designed a system that lets a guide robot adjust its
+narration to the visitor's attention. the system uses mediapipe face mesh to judge whether the visitor is looking at the exhibit. When the visitor's gaze leaves the exhibit
+for 3 seconds, the system sends the unspoken part of the script to a large language model
+(LLM) to shorten it, and the robot finishes with the key points. The system has two
+parts: an engagement detection module and a script shortening module. This paper
+concentrates on the first. The second is described in the group paper and summarized in
+Section~\ref{sec:shorten} so that the study can be understood on its own.
+
+\textbf{Users.} The target users are adult visitors (18 or older) of a university museum such as the NTNU museum. They walk through the exhibits alone or in a small group, and they may or may not have an art background. They do not need any training, because the robot only observes them with a camera.
+
+\textbf{Research question.} Can a guide robot that shortens its explanation when the visitor loses attention reduce the feeling that the tour is too long, without making the visitor understand the exhibits less? We also ask whether the answer is different for visitors with and without an art background.
+
+The main contributions of this paper are as follows:
+\begin{enumerate}
+  \item An engagement detection module that runs on a single ordinary camera, calibrates
+  itself to each visitor, tolerates blinks, and outputs a per-frame attention state and a
+  rolling engagement score.
+  \item An experiment, carried out by our group, that compares a fixed tour with an
+  adaptive tour, and visitors with different art backgrounds, to examine the effect of
+  the system on perceived lengthiness and grasp of key points.
+\end{enumerate}
+
+The rest of this paper is organized as follows. Section~II reviews related work,
+Section~III describes how the system works, with emphasis on engagement detection,
+Section~IV presents the experimental design, Section~V reports the results,
+Section~VI discusses the findings, and Section~VII concludes the paper and outlines
+future work.
+
+%=====================================================================
+\section{Related Work}
+%=====================================================================
+\textit{Museum guide robots.} Early robots such as RHINO~\cite{burgard1999} and MINERVA~\cite{thrun1999} worked in real museums for a long time and guided many visitors. Later work looked at the interaction, for example humanoid robots that greet and chat with visitors in a science museum~\cite{shiomi2006}. Most of them still use a fixed script and do not change it when the visitor reacts.
+
+\textit{Museum fatigue.} Gilman~\cite{gilman1916} first described that visitors' attention drops after some time in a museum. Bitgood~\cite{bitgood2009} reviewed the causes: physical tiredness, too much information, and divided attention. This is why we control the amount of information by shortening the script.
+
+\textit{Engagement detection.} In human--robot interaction, engagement is the process in which people start, keep and end a connection~\cite{sidner2005}. Many studies use gaze and head direction to judge it~\cite{sidner2005,rich2010}, and gaze estimation from a normal camera is now quite accurate~\cite{zhang2015}. Facial expression is another cue~\cite{whitehill2014}, and an open-source detector for e-learning~\cite{ellen_repo} marks a student as engaged when the student looks at the screen with a neutral or positive face. Most of these studies use the result to decide when an interaction starts or ends, not to change what the robot says.
+
+\textit{LLMs.} LLMs are good at summarizing text with a given length and tone~\cite{zhang2024}, and small models such as Llama 3.2~\cite{grattafiori2024} can run locally without internet, which suits a robot that must answer fast.
+
+Our study connects these parts: the result of engagement detection directly changes the script, so the robot can cut a long story short like a human guide.
+
+%=====================================================================
+\section{System Architecture}
+%=====================================================================
+Fig.~\ref{fig:pipeline} shows the system. The camera on the robot sends frames of the visitor's face to the engagement detection module. When the visitor's eyes stay off the exhibit for 3 consecutive seconds, the module tells the script shortening module, which sends the unspoken part of the script to the LLM, and the robot speaks the short version. To avoid losing important content, each exhibit is shortened at most once, and the robot finishes the short version even if the visitor looks back.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=6mm and 5mm,
+  box/.style={draw, rounded corners, align=center, font=\scriptsize,
+              minimum width=2.25cm, minimum height=8mm, fill=gray!8},
+  arr/.style={-{Stealth[length=1.6mm]}, thick},
+  lab/.style={font=\scriptsize\itshape, fill=white, inner sep=1pt}]
+  \node[box] (cam) {Robot camera\\(RGB frames)};
+  \node[box, right=of cam] (mesh) {Face Mesh\\head pose + iris gaze};
+  \node[box, right=of mesh, dashed] (fer) {FER-2013 CNN\\expression (extension)};
+  \node[box, below=of mesh] (att) {Attention state\\(on / off exhibit)};
+  \node[box, below=of cam] (script) {Full script\\(sentence queue)};
+  \node[box, below=of att] (ctrl) {Off exhibit for\\3 s in a row?};
+  \node[box, below=of fer] (score) {Rolling\\engagement score};
+  \node[box, below=of ctrl] (llm) {Llama 3.2 3B\\shortens unspoken part};
+  \node[box, below=of script] (tts) {Robot speaks};
+  \draw[arr] (cam) -- (mesh);
+  \draw[arr, dashed] (mesh) -- (fer);
+  \draw[arr] (mesh) -- (att);
+  \draw[arr, dashed] (fer) -- (score);
+  \draw[arr, dashed] (att.east) -- (score.west);
+  \draw[arr] (att) -- (ctrl);
+  \draw[arr] (script) -- (ctrl);
+  \draw[arr] (ctrl) -- node[lab, right]{yes} (llm);
+  \draw[arr] (llm) -- (tts);
+  \draw[arr] (ctrl.south west) -- node[lab, pos=0.45]{no} (tts.north east);
+\end{tikzpicture}
+\caption{System pipeline. Solid arrows are used in the study. Dashed parts (expression and engagement score) are implemented but did not trigger shortening.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Engagement Detection}
+\label{sec:detect}
+The module is written in Python with OpenCV, MediaPipe and TensorFlow and uses one camera at 1280$\times$720. It is based on an open-source e-learning detector~\cite{ellen_repo}, and we changed it in three ways: the attention signal uses iris gaze and head pose with a calibration for each visitor, blinks are not counted as inattention, and the output is a signal over time that the controller can measure.
+
+\textit{Features.} MediaPipe Face Mesh~\cite{kartynnik2019} with iris refinement gives 478 landmarks per frame. From them we compute head yaw (nose position between the cheeks), head pitch (nose position between forehead and chin), the horizontal and vertical iris position inside the eye opening (averaged over both eyes), and eye openness (eye height divided by eye width). All are ratios, so the distance to the camera does not matter.
+
+\textit{Calibration.} The camera position is different in every setup, so we do not use fixed angles. During the first 40 frames (about 2 s) the visitor looks at the exhibit, and the median of each feature becomes the baseline. This replaces a hand-measured angle range and works for any robot position.
+
+\textit{Attention state.} Each later frame is compared with the baseline (Table~\ref{tab:states}). The frame is ``on exhibit'' only if no off-exhibit condition is true, and a missing face counts as off exhibit.
+
+\begin{table}[t]
+\caption{Attention states and their thresholds}
+\label{tab:states}
+\centering
+\footnotesize
+\begin{tabular}{>{\raggedright\arraybackslash}p{1.6cm}>{\raggedright\arraybackslash}p{4.4cm}c}
+\toprule
+\textbf{State} & \textbf{Condition (vs. baseline)} & \textbf{On exhibit?} \\
+\midrule
+On exhibit & none of the conditions below & yes \\
+Head turned & yaw deviation $>0.15$ or pitch deviation $>0.12$ & no \\
+Eyes away & horizontal gaze deviation $>0.15$ or vertical $>0.35$ & no \\
+Eyes closed & openness $<0.5\times$ baseline for more than 8 frames & no \\
+Blink & same, 8 frames or fewer; previous state kept & unchanged \\
+No face & no face in the frame & no \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{Blinks and the 3-second rule.} A blink only lasts a few frames and says nothing about attention, so closed eyes for 8 frames or fewer keep the previous state. The controller measures how long the visitor has been continuously off the exhibit. At 3 seconds the visitor is judged to be distracted and the script is shortened; one frame on the exhibit resets the timer. Three seconds is long enough that a short look at a label does not cut the explanation.
+
+\textit{Expression and engagement score (extension).} The detector also crops the face, converts it to 48$\times$48 gray pixels, and classifies it with a CNN trained on FER-2013~\cite{goodfellow2013} into seven emotions. A frame is engaged when the visitor is on the exhibit and the expression is happy, neutral or surprised. The engagement score is the share of engaged frames in the last $N=60$ frames (about 2 s):
+\begin{equation}
+s_t = \frac{1}{N}\sum_{i=t-N+1}^{t} e_i, \quad
+e_i = \mathbf{1}[\text{on exhibit}_i \wedge \text{expr}_i \in E^{+}],
+\end{equation}
+where $E^{+}$ = \{happy, neutral, surprised\}. In our study this score was only shown during development. Shortening used only the attention state and the 3-second rule.
+
+\subsection{Script Shortening}
+\label{sec:shorten}
+Each exhibit has a full script written beforehand and split into sentences. When the visitor is judged distracted, the robot first finishes the current sentence, and at the same time the unspoken sentences go to Llama 3.2 3B~\cite{grattafiori2024}, which runs locally. The prompt (translated from Chinese) asks the model to condense the rest into two to three sentences, keep the artist, date, technique, features and story first, and end in a natural spoken tone. The output replaces the rest of the script and ends the explanation of this exhibit.
+
+%=====================================================================
+\section{User Study}
+%=====================================================================
+\subsection{Constructs, Hypotheses and Metrics}
+The study has two constructs. \textbf{Museum fatigue} is the tiredness and mental load a visitor feels after taking in a lot of information; we measure its effect as perceived lengthiness. \textbf{Interaction adaptability} is the ability of the robot to change its behavior to the visitor's current state; it is the thing we change between the two tours (fixed or adaptive). From the research question we have two hypotheses:
+\begin{itemize}
+  \item \textbf{H1:} The adaptive tour reduces the visitors' feeling that the tour is too long.
+  \item \textbf{H2:} After the script is shortened, visitors can still grasp the key points of the exhibits.
+\end{itemize}
+Each hypothesis has one metric. For H1 it is the \emph{lengthiness score}: a questionnaire with 8 items in four dimensions (perceived length, patience and attention, amount of content, pace), 2 items each, on a 5-point scale (1 = strongly disagree, 5 = strongly agree). For all items a higher answer means the tour felt longer, and the score is the mean of the 8 items. An example item is ``The content of the introductions could have been more concise.'' For H2 it is the \emph{accuracy} of a knowledge test with 3 single-choice questions (3 options) per exhibit, so 9 questions per test, based on the script. Accuracy is correct answers divided by 9.
+
+\subsection{Design and Participants}
+Every participant does both tours (pretest--posttest design). In the \textbf{pretest (fixed tour)} the robot explains the full script of every exhibit without stopping, even if the visitor is bored. In the \textbf{posttest (adaptive tour)} the engagement module is on, and when the visitor is distracted the script is shortened to the main points and the robot moves on. The two tours use different exhibits in the same museum, 3 each (6 in total), and no participant has seen the exhibits or scripts before, so boredom does not come from repetition. The robot stands in front of and to the side of the exhibit and faces the visitor, so the camera has a fixed angle to the exhibit, which the calibration needs.
+
+We recruited 10 participants aged 18 or older in two groups: Group A (n = 5) with no art background, and Group B (n = 5) who are students or graduates of art programs. We compare the groups because non-experts may profit from less information, while experts may miss the details they wanted.
+
+\subsection{Procedure and Analysis}
+The participants sign a consent form (faces are only used for real-time inference and are not stored), do the fixed tour (10 minutes), fill the lengthiness questionnaire and knowledge test, then do the adaptive tour (10 minutes, with a 2-second calibration at each exhibit) and fill the same two forms again. A session takes about 60 minutes.
+
+We compare pretest and posttest with a paired $t$-test (Wilcoxon signed-rank test if the data are not normal), with significance level 0.05. H1 is supported if the posttest lengthiness is significantly lower. For H2 a non-significant difference does not prove that two scores are equal, so we use a non-inferiority test with a margin of 10 percentage points: H2 is supported if the lower bound of the one-sided 95\% confidence interval of the accuracy difference is above $-10$.
+
+%=====================================================================
+\section{Results}
+%=====================================================================
+\textit{H1.} Table~\ref{tab:len} shows the mean lengthiness score (1 to 5, higher means longer). For all participants it fell from 4.31 to 2.60, a drop of 1.71, and the paired $t$-test was significant ($t(9) = -5.00$, $p < .001$), so H1 is supported.
+
+\begin{table}[t]
+\caption{Mean lengthiness scores}
+\label{tab:len}
+\centering
+\begin{tabular}{lccc}
+\toprule
+ & Pretest & Posttest & Difference \\
+\midrule
+Group A & 4.70 & 2.50 & $-2.20$ \\
+Group B & 3.93 & 2.70 & $-1.23$ \\
+All & 4.31 & 2.60 & $-1.71$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{H2.} Table~\ref{tab:acc} shows the accuracy. For all participants it was 67.8\% in both tests. The lower bound of the one-sided 95\% confidence interval of the difference was $-8.0$ points, inside the margin of 10 points ($t(9) = 2.28$, $p = .024$), so H2 is supported. Accuracy of Group A dropped by 2.2 points and that of Group B rose by 2.2 points.
+
+\begin{table}[t]
+\caption{Mean accuracy}
+\label{tab:acc}
+\centering
+\begin{tabular}{lccc}
+\toprule
+ & Pretest & Posttest & Difference (pp) \\
+\midrule
+Group A & 57.8\% & 55.6\% & $-2.2$ \\
+Group B & 77.8\% & 80.0\% & $+2.2$ \\
+All & 67.8\% & 67.8\% & 0.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{Discussion}
+%=====================================================================
+\textit{Answer to the research question.} The adaptive tour made visitors feel the tour was shorter and they understood the key points as well as before. The two results fit together: the removed content was probably mostly secondary detail. Group A had a bigger drop in lengthiness ($-2.20$ vs. $-1.23$), and their accuracy dropped a little while Group B's rose a little. With only 5 participants per group, the differences are small and need more data. Experts may fill the gaps with their own knowledge, while non-experts depend more on what the robot says.
+
+\textit{The detector.} The whole shortening decision depends on the detector, so its mistakes matter most. A false trigger cuts a visitor who was still interested, and a missed trigger gives the visitor the full script like in the fixed tour. Calibration, the blink rule and the 3-second rule reduce such mistakes, but gaze alone cannot separate a bored visitor from one who reads a label, steps closer to see a detail or talks with a friend. We did not test the detector alone against labelled video (precision, recall, false triggers), so we cannot give these numbers.
+
+\textit{Limitations.} (1) Attention is judged by gaze only. (2) The order is fixed (fixed tour first, adaptive second) and the exhibits differ, so fatigue, familiarity with the robot or exhibit difficulty may affect the posttest. (3) Only one visitor is handled at a time, but real tours have groups. (4) Llama 3.2 3B is small, and the quality of its summaries may be less stable than that of larger models.
+
+%=====================================================================
+\section{Conclusion and Future Work}
+%=====================================================================
+We built a guide robot that shortens its explanation when the visitor loses attention. The engagement detection module estimates head pose and gaze with MediaPipe Face Mesh, calibrates to each visitor and ignores blinks, and after 3 seconds without attention a local LLM shortens the rest of the script. In the study the adaptive tour reduced perceived lengthiness and kept the understanding of key points.
+
+Future work: (1) use the expression channel and engagement score that already exist in the detector, and body movement, to reduce misjudgments (the FER-2013 model was trained on frontal faces, so side views must be checked first); (2) evaluate the detector on labelled video and tune the thresholds, for example by giving close observers more time; (3) support several visitors at once; (4) let half of the participants start with the adaptive tour and swap the exhibit sets, to remove order effects.
+
+%=====================================================================
+\begin{thebibliography}{00}
+\bibitem{burgard1999} W. Burgard \textit{et al.}, ``Experiences with an interactive museum tour-guide robot,'' \textit{Artificial Intelligence}, vol. 114, no. 1--2, pp. 3--55, 1999.
+\bibitem{thrun1999} S. Thrun \textit{et al.}, ``MINERVA: A second-generation museum tour-guide robot,'' in \textit{Proc. IEEE Int. Conf. Robotics and Automation (ICRA)}, 1999.
+\bibitem{gilman1916} B. I. Gilman, ``Museum fatigue,'' \textit{The Scientific Monthly}, vol. 2, no. 1, pp. 62--74, 1916.
+\bibitem{shiomi2006} M. Shiomi \textit{et al.}, ``Interactive humanoid robots for a science museum,'' in \textit{Proc. ACM/IEEE Int. Conf. Human-Robot Interaction (HRI)}, 2006.
+\bibitem{bitgood2009} S. Bitgood, ``Museum fatigue: A critical review,'' \textit{Visitor Studies}, vol. 12, no. 2, pp. 93--111, 2009.
+\bibitem{sidner2005} C. L. Sidner \textit{et al.}, ``Explorations in engagement for humans and robots,'' \textit{Artificial Intelligence}, vol. 166, no. 1--2, pp. 140--164, 2005.
+\bibitem{rich2010} C. Rich \textit{et al.}, ``Recognizing engagement in human-robot interaction,'' in \textit{Proc. ACM/IEEE Int. Conf. Human-Robot Interaction (HRI)}, 2010.
+\bibitem{zhang2015} X. Zhang \textit{et al.}, ``Appearance-based gaze estimation in the wild,'' in \textit{Proc. IEEE Conf. Computer Vision and Pattern Recognition (CVPR)}, 2015.
+\bibitem{whitehill2014} J. Whitehill, Z. Serpell, Y.-C. Lin, A. Foster, and J. R. Movellan, ``The faces of engagement: Automatic recognition of student engagement from facial expressions,'' \textit{IEEE Trans. Affective Computing}, vol. 5, no. 1, pp. 86--98, 2014.
+\bibitem{ellen_repo} L. Ellen, ``Student engagement detection system in e-learning environment using OpenCV and CNN,'' GitHub repository. [Online]. Available: https://github.com/liviaellen/engagementdetector
+\bibitem{zhang2024} T. Zhang \textit{et al.}, ``Benchmarking large language models for news summarization,'' \textit{Trans. Association for Computational Linguistics}, vol. 12, 2024.
+\bibitem{grattafiori2024} A. Grattafiori \textit{et al.}, ``The Llama 3 herd of models,'' arXiv:2407.21783, 2024.
+\bibitem{kartynnik2019} Y. Kartynnik, A. Ablavatski, I. Grishchenko, and M. Grundmann, ``Real-time facial surface geometry from monocular video on mobile GPUs,'' arXiv:1907.06724, 2019.
+\bibitem{goodfellow2013} I. J. Goodfellow \textit{et al.}, ``Challenges in representation learning: A report on three machine learning contests,'' in \textit{Proc. Int. Conf. Neural Information Processing (ICONIP)}, 2013.
+\end{thebibliography}
+
+\end{document}
